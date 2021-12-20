@@ -14,7 +14,7 @@ typedef uint8_t ed25519_point_t[32];
 static const char *dleag_sig_message = "dleag message";
 
 
-static int secp256k1_ecdsa_sig_sign_gen(const secp256k1_ecmult_context *ctx, secp256k1_scalar *sigr, secp256k1_scalar *sigs, const secp256k1_scalar *seckey, const secp256k1_scalar *message, const secp256k1_scalar *nonce, int *recid, const secp256k1_gej *genj) {
+static int secp256k1_ecdsa_sig_sign_gen(secp256k1_scalar *sigr, secp256k1_scalar *sigs, const secp256k1_scalar *seckey, const secp256k1_scalar *message, const secp256k1_scalar *nonce, int *recid, const secp256k1_gej *genj) {
     unsigned char b[32];
     secp256k1_gej rp;
     secp256k1_ge r;
@@ -24,7 +24,7 @@ static int secp256k1_ecdsa_sig_sign_gen(const secp256k1_ecmult_context *ctx, sec
     int high;
 
     secp256k1_scalar_clear(&n);
-    secp256k1_ecmult(ctx, &rp, genj, nonce, &n);
+    secp256k1_ecmult(&rp, genj, nonce, &n);
     /* secp256k1_ecmult_gen(ctx, &rp, nonce); */
     secp256k1_ge_set_gej(&r, &rp);
     secp256k1_fe_normalize(&r.x);
@@ -85,7 +85,7 @@ static int secp256k1_ecdsa_sign_inner_gen(const secp256k1_context* ctx, secp256k
         /* The nonce is still secret here, but it being invalid is is less likely than 1:2^255. */
         secp256k1_declassify(ctx, &is_nonce_valid, sizeof(is_nonce_valid));
         if (is_nonce_valid) {
-            ret = secp256k1_ecdsa_sig_sign_gen(&ctx->ecmult_ctx, r, s, &sec, &msg, &non, recid, genj);
+            ret = secp256k1_ecdsa_sig_sign_gen(r, s, &sec, &msg, &non, recid, genj);
             /* The final signature is no longer a secret, nor is the fact that we were successful or not. */
             secp256k1_declassify(ctx, &ret, sizeof(ret));
             if (ret) {
@@ -117,7 +117,6 @@ int secp256k1_ecdsa_sign_recoverable_gen(const secp256k1_context* ctx, secp256k1
     secp256k1_gej genj;
     int ret, recid;
     VERIFY_CHECK(ctx != NULL);
-    ARG_CHECK(secp256k1_ecmult_context_is_built(&ctx->ecmult_ctx));
     ARG_CHECK(msg32 != NULL);
     ARG_CHECK(signature != NULL);
     ARG_CHECK(seckey != NULL);
@@ -131,7 +130,7 @@ int secp256k1_ecdsa_sign_recoverable_gen(const secp256k1_context* ctx, secp256k1
     return ret;
 }
 
-static int secp256k1_ecdsa_sig_verify_gen(const secp256k1_ecmult_context *ctx, const secp256k1_scalar *sigr, const secp256k1_scalar *sigs, const secp256k1_ge *pubkey, const secp256k1_scalar *message, const secp256k1_gej *genj) {
+static int secp256k1_ecdsa_sig_verify_gen(const secp256k1_scalar *sigr, const secp256k1_scalar *sigs, const secp256k1_ge *pubkey, const secp256k1_scalar *message, const secp256k1_gej *genj) {
     unsigned char c[32];
     secp256k1_scalar sn, u1, u2;
     secp256k1_fe xr;
@@ -148,8 +147,8 @@ static int secp256k1_ecdsa_sig_verify_gen(const secp256k1_ecmult_context *ctx, c
     secp256k1_scalar_mul(&u2, &sn, sigr);
     secp256k1_gej_set_ge(&pubkeyj, pubkey);
     /*secp256k1_ecmult(ctx, &pr, &pubkeyj, &u2, &u1);*/
-    secp256k1_ecmult(ctx, &pr, &pubkeyj, &u2, &secp256k1_scalar_zero);
-    secp256k1_ecmult(ctx, &qr, genj, &u1, &secp256k1_scalar_zero);
+    secp256k1_ecmult(&pr, &pubkeyj, &u2, &secp256k1_scalar_zero);
+    secp256k1_ecmult(&qr, genj, &u1, &secp256k1_scalar_zero);
     secp256k1_ge_set_gej(&ge, &qr);
     secp256k1_gej_add_ge(&pr, &pr, &ge);
 
@@ -195,7 +194,6 @@ int secp256k1_ecdsa_verify_gen(const secp256k1_context* ctx, const secp256k1_ecd
     secp256k1_ge ge;
     secp256k1_gej genj;
     VERIFY_CHECK(ctx != NULL);
-    ARG_CHECK(secp256k1_ecmult_context_is_built(&ctx->ecmult_ctx));
     ARG_CHECK(msg32 != NULL);
     ARG_CHECK(sig != NULL);
     ARG_CHECK(pubkey != NULL);
@@ -208,7 +206,7 @@ int secp256k1_ecdsa_verify_gen(const secp256k1_context* ctx, const secp256k1_ecd
     secp256k1_ecdsa_signature_load(ctx, &r, &s, sig);
     return (!secp256k1_scalar_is_high(&s) &&
             secp256k1_pubkey_load(ctx, &q, pubkey) &&
-            secp256k1_ecdsa_sig_verify_gen(&ctx->ecmult_ctx, &r, &s, &q, &m, &genj));
+            secp256k1_ecdsa_sig_verify_gen(&r, &s, &q, &m, &genj));
 }
 
 
@@ -374,7 +372,7 @@ SECP256K1_INLINE static void secp256k1_ge_neg_inplace(secp256k1_ge *r) {
 SECP256K1_INLINE static int secp256k1_raise_point_encode(const secp256k1_context *ctx, unsigned char *out, secp256k1_gej *P, const secp256k1_scalar *ss) {
     secp256k1_gej ptj;
 
-    secp256k1_ecmult(&ctx->ecmult_ctx, &ptj, P, ss, &secp256k1_scalar_zero);
+    secp256k1_ecmult(&ptj, P, ss, &secp256k1_scalar_zero);
     return secp256k1_gej_serialize(ctx, out, &ptj);
 }
 
@@ -583,8 +581,8 @@ int secp256k1_dleag_prove(
     for (i = 0; i < n_bits; ++i) {
         int xi = key[31 - (i / 8)] & (1 << (i % 8));
         ps = xi ? &secp256k1_scalar_one : &secp256k1_scalar_zero;
-        secp256k1_ecmult(&ctx->ecmult_ctx, &spj1, &gej_gen_s_a, ps, &secp256k1_scalar_zero);
-        secp256k1_ecmult(&ctx->ecmult_ctx, &spj2, &gej_gen_s_b, &r[i], &secp256k1_scalar_zero);
+        secp256k1_ecmult(&spj1, &gej_gen_s_a, ps, &secp256k1_scalar_zero);
+        secp256k1_ecmult(&spj2, &gej_gen_s_b, &r[i], &secp256k1_scalar_zero);
         secp256k1_ge_set_gej(&s_pt, &spj2);
         secp256k1_gej_add_ge(&C_G[i], &spj1, &s_pt);
 
@@ -642,11 +640,11 @@ int secp256k1_dleag_prove(
 
             /* j == 1 */
             /* J = HG * a[i * 2 + j] - (C_G[i] - G) * ej */
-            secp256k1_ecmult(&ctx->ecmult_ctx, &spj1, &gej_gen_s_b, &sc_a[i * 2 + j], &secp256k1_scalar_zero);
+            secp256k1_ecmult(&spj1, &gej_gen_s_b, &sc_a[i * 2 + j], &secp256k1_scalar_zero);
             secp256k1_ge_set_gej(&s_pt, &gej_gen_s_a);
             secp256k1_ge_neg_inplace(&s_pt);
             secp256k1_gej_add_ge(&spj2, &C_G[i], &s_pt);
-            secp256k1_ecmult(&ctx->ecmult_ctx, &spj2, &spj2, &ej, &secp256k1_scalar_zero);
+            secp256k1_ecmult(&spj2, &spj2, &ej, &secp256k1_scalar_zero);
             secp256k1_ge_set_gej(&s_pt, &spj2);
             secp256k1_ge_neg_inplace(&s_pt);
             secp256k1_gej_add_ge(&spj2, &spj1, &s_pt);
@@ -694,8 +692,8 @@ int secp256k1_dleag_prove(
 
             /* j == 0 */
             /* J = HG * a[i * 2 + j] - C_G[i] * ej */
-            secp256k1_ecmult(&ctx->ecmult_ctx, &spj1, &gej_gen_s_b, &sc_a[i * 2 + j], &secp256k1_scalar_zero);
-            secp256k1_ecmult(&ctx->ecmult_ctx, &spj2, &C_G[i], &ej, &secp256k1_scalar_zero);
+            secp256k1_ecmult(&spj1, &gej_gen_s_b, &sc_a[i * 2 + j], &secp256k1_scalar_zero);
+            secp256k1_ecmult(&spj2, &C_G[i], &ej, &secp256k1_scalar_zero);
             secp256k1_ge_set_gej(&s_pt, &spj2);
             secp256k1_ge_neg_inplace(&s_pt);
             secp256k1_gej_add_ge(&spj2, &spj1, &s_pt);
@@ -865,7 +863,7 @@ int secp256k1_dleag_verify(
         } else {
             secp256k1_scalar_clear(&scs);
             secp256k1_scalar_cadd_bit(&scs, i, 1);
-            secp256k1_ecmult(&ctx->ecmult_ctx, &sQ, &C_G[i], &scs, &secp256k1_scalar_zero);
+            secp256k1_ecmult(&sQ, &C_G[i], &scs, &secp256k1_scalar_zero);
             secp256k1_ge_set_gej(&ge, &sQ);
 
             memset(sce, 0, 32);
@@ -925,8 +923,8 @@ int secp256k1_dleag_verify(
             }
             if (j == 0) {
                 /* J = HG * a[i * 2 + j] - C_G[i] * ej */
-                secp256k1_ecmult(&ctx->ecmult_ctx, &spj1, &gej_gen_s_b, &sc_a, &secp256k1_scalar_zero);
-                secp256k1_ecmult(&ctx->ecmult_ctx, &spj2, &C_G[i], &ej, &secp256k1_scalar_zero);
+                secp256k1_ecmult(&spj1, &gej_gen_s_b, &sc_a, &secp256k1_scalar_zero);
+                secp256k1_ecmult(&spj2, &C_G[i], &ej, &secp256k1_scalar_zero);
                 secp256k1_ge_set_gej(&s_pt, &spj2);
                 secp256k1_ge_neg_inplace(&s_pt);
                 secp256k1_gej_add_ge(&spj2, &spj1, &s_pt);
@@ -951,11 +949,11 @@ int secp256k1_dleag_verify(
                 reverse32(ek, tk);
             } else {
                 /* J = HG * a[i * 2 + j] - (C_G[i] - G) * ej */
-                secp256k1_ecmult(&ctx->ecmult_ctx, &spj1, &gej_gen_s_b, &sc_a, &secp256k1_scalar_zero);
+                secp256k1_ecmult(&spj1, &gej_gen_s_b, &sc_a, &secp256k1_scalar_zero);
                 secp256k1_ge_set_gej(&s_pt, &gej_gen_s_a);
                 secp256k1_ge_neg_inplace(&s_pt);
                 secp256k1_gej_add_ge(&spj2, &C_G[i], &s_pt);
-                secp256k1_ecmult(&ctx->ecmult_ctx, &spj2, &spj2, &ej, &secp256k1_scalar_zero);
+                secp256k1_ecmult(&spj2, &spj2, &ej, &secp256k1_scalar_zero);
                 secp256k1_ge_set_gej(&s_pt, &spj2);
                 secp256k1_ge_neg_inplace(&s_pt);
                 secp256k1_gej_add_ge(&spj2, &spj1, &s_pt);

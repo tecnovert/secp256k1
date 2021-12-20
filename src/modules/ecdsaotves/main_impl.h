@@ -32,7 +32,6 @@ int ecdsaotves_enc_sign(
     int rv = 1; /* Don't exit early, must reach memzero code */
 
     VERIFY_CHECK(ctx != NULL);
-    ARG_CHECK(secp256k1_ecmult_context_is_built(&ctx->ecmult_ctx));
     ARG_CHECK(secp256k1_ecmult_gen_context_is_built(&ctx->ecmult_gen_ctx));
     ARG_CHECK(ct_out != NULL);
     ARG_CHECK(skS != NULL);
@@ -69,7 +68,7 @@ int ecdsaotves_enc_sign(
         secp256k1_ecmult_gen(&ctx->ecmult_gen_ctx, &R1, &non);
 
         /* R2 = pkE * nonce */
-        secp256k1_ecmult(&ctx->ecmult_ctx, &R2, &PE, &non, &secp256k1_scalar_zero);
+        secp256k1_ecmult(&R2, &PE, &non, &secp256k1_scalar_zero);
 
         /* Prove DLEQ: R1, R2 */
         /* Get DLEQ nonce. */
@@ -91,7 +90,7 @@ int ecdsaotves_enc_sign(
         /* K1 = G * non_dleq */
         secp256k1_ecmult_gen(&ctx->ecmult_gen_ctx, &K1, &non_dleq);
         /* K2 = pkE * non_dleq */
-        secp256k1_ecmult(&ctx->ecmult_ctx, &K2, &PE, &non_dleq, &secp256k1_scalar_zero);
+        secp256k1_ecmult(&K2, &PE, &non_dleq, &secp256k1_scalar_zero);
 
         if (!secp256k1_gej_serialize(ctx, ct_out, &R1) ||
             !secp256k1_gej_serialize(ctx, ct_out + 33, &R2) ||
@@ -158,7 +157,6 @@ int ecdsaotves_enc_verify(
     secp256k1_sha256 h;
 
     VERIFY_CHECK(ctx != NULL);
-    ARG_CHECK(secp256k1_ecmult_context_is_built(&ctx->ecmult_ctx));
     ARG_CHECK(secp256k1_ecmult_gen_context_is_built(&ctx->ecmult_gen_ctx));
     ARG_CHECK(pkS != NULL);
     ARG_CHECK(pkE != NULL);
@@ -200,12 +198,12 @@ int ecdsaotves_enc_verify(
     /* T1 = B1 * r */
     secp256k1_ecmult_gen(&ctx->ecmult_gen_ctx, &T1, &r);
     /* T2 = B2 * r */
-    secp256k1_ecmult(&ctx->ecmult_ctx, &T2, &PE, &r, &secp256k1_scalar_zero);
+    secp256k1_ecmult(&T2, &PE, &r, &secp256k1_scalar_zero);
 
     /* C1 = P1 * c */
-    secp256k1_ecmult(&ctx->ecmult_ctx, &C1, &R1, &c, &secp256k1_scalar_zero);
+    secp256k1_ecmult(&C1, &R1, &c, &secp256k1_scalar_zero);
     /* C2 = P2 * c */
-    secp256k1_ecmult(&ctx->ecmult_ctx, &C2, &R2, &c, &secp256k1_scalar_zero);
+    secp256k1_ecmult(&C2, &R2, &c, &secp256k1_scalar_zero);
 
     secp256k1_ge_set_gej(&ge, &T1);
     secp256k1_gej_add_ge(&T1, &C1, &ge);
@@ -237,11 +235,11 @@ int ecdsaotves_enc_verify(
     }
 
     /* T = G * msg + pkS * R2x */
-    secp256k1_ecmult(&ctx->ecmult_ctx, &T1, &PS, &r2x, &msg);
+    secp256k1_ecmult(&T1, &PS, &r2x, &msg);
 
     /* True if R1 == T * si else False */
     secp256k1_scalar_inverse(&s, &s);
-    secp256k1_ecmult(&ctx->ecmult_ctx, &T2, &T1, &s, &secp256k1_scalar_zero);
+    secp256k1_ecmult(&T2, &T1, &s, &secp256k1_scalar_zero);
     if (!secp256k1_gej_serialize(ctx, tmp33, &T2) ||
         0 != secp256k1_memcmp_var(tmp33, ct, 33)) {
         return 0;
@@ -307,7 +305,6 @@ int ecdsaotves_rec_enc_key(
     int rv = 1, found = 0;
 
     VERIFY_CHECK(ctx != NULL);
-    ARG_CHECK(secp256k1_ecmult_context_is_built(&ctx->ecmult_ctx));
     ARG_CHECK(secp256k1_ecmult_gen_context_is_built(&ctx->ecmult_gen_ctx));
     ARG_CHECK(key_out != NULL);
     ARG_CHECK(pkE != NULL);
