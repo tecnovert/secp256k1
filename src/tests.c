@@ -7217,6 +7217,14 @@ int main(int argc, char **argv) {
         CHECK(secp256k1_context_randomize(ctx, secp256k1_testrand_bits(1) ? rand32 : NULL));
     }
 
+    run_bulletproofs_tests();
+
+    secp256k1_testrand_finish();
+    /* shutdown */
+    secp256k1_context_destroy(ctx);
+    printf("no problems found\n");
+    return 0;
+
     run_rand_bits();
     run_rand_int();
     run_util_tests();

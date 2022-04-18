@@ -340,6 +340,187 @@ static int secp256k1_bulletproof_rangeproof_verify_impl(secp256k1_scratch *scrat
     return ret;
 }
 
+static int secp256k1_bulletproof_rangeproof_verify_impl_TEST(secp256k1_scratch *scratch, const unsigned char* const* proof, const size_t n_proofs, const size_t plen, size_t nbits, const uint64_t* const* min_value, const secp256k1_ge* const* commitp, size_t n_commits, const secp256k1_ge *value_gen, const secp256k1_bulletproof_generators *gens, const unsigned char* const* extra_commit, size_t *extra_commit_len, unsigned char *commit_out) {
+    secp256k1_bulletproof_vfy_ecmult_context *ecmult_data;
+    secp256k1_bulletproof_innerproduct_context *innp_ctx;
+    int ret;
+    size_t i;
+    int same_generators = 1;
+    size_t scratch_checkpoint;
+
+    /* sanity-check input */
+    if (secp256k1_popcountl(nbits) != 1 || nbits > MAX_NBITS) {
+        return -1;
+    }
+    if (plen < 64 + 128 + 1 + 32) {  /* inner product argument will do a more precise check */
+        return -1;
+    }
+    if (plen > SECP256K1_BULLETPROOF_MAX_PROOF) {
+        return -1;
+    }
+
+    scratch_checkpoint = secp256k1_scratch_checkpoint(&bp_error_callback, scratch);
+    ecmult_data = (secp256k1_bulletproof_vfy_ecmult_context *)secp256k1_scratch_alloc(&bp_error_callback, scratch, n_proofs * sizeof(*ecmult_data));
+    innp_ctx = (secp256k1_bulletproof_innerproduct_context *)secp256k1_scratch_alloc(&bp_error_callback, scratch, n_proofs * sizeof(*innp_ctx));
+
+    /* Check if all generators are equal. If so, we can amortize all their scalar multiplications
+     * by them and save one scalar-ge multiplication per proof. */
+    VERIFY_CHECK(!secp256k1_ge_is_infinity(&value_gen[0]));
+    for (i = 1; i < n_proofs; i++) {
+        VERIFY_CHECK(!secp256k1_ge_is_infinity(&value_gen[i]));
+        if (!secp256k1_fe_equal_var(&value_gen[i].x, &value_gen[i - 1].x) ||
+            !secp256k1_fe_equal_var(&value_gen[i].y, &value_gen[i - 1].y)) {
+            same_generators = 0;
+        }
+    }
+
+    for (i = 0; i < n_proofs; i++) {
+        secp256k1_sha256 sha256;
+        unsigned char commit[32] = {0};
+        unsigned char randomizer61[32] = {0};  /* randomizer for eq (61) so we can add it to eq (62) to save a separate multiexp */
+        secp256k1_scalar taux, mu;
+        secp256k1_ge age, sge;
+        int overflow;
+        size_t j;
+
+        /* Commit to all input data: min value, pedersen commit, asset generator, extra_commit */
+        if (min_value != NULL && min_value[i] != NULL) {
+            unsigned char len[4];
+            secp256k1_sha256_initialize(&sha256);
+            secp256k1_sha256_write(&sha256, commit, 32);
+            len[0] = n_commits;
+            len[1] = n_commits >> 8;
+            len[2] = n_commits >> 16;
+            len[3] = n_commits >> 24;
+            secp256k1_sha256_write(&sha256, len, 4);
+            for (j = 0; j < n_commits; j++) {
+                unsigned char vbuf[8];
+                vbuf[0] = min_value[i][j];
+                vbuf[1] = min_value[i][j] >> 8;
+                vbuf[2] = min_value[i][j] >> 16;
+                vbuf[3] = min_value[i][j] >> 24;
+                vbuf[4] = min_value[i][j] >> 32;
+                vbuf[5] = min_value[i][j] >> 40;
+                vbuf[6] = min_value[i][j] >> 48;
+                vbuf[7] = min_value[i][j] >> 56;
+                secp256k1_sha256_write(&sha256, vbuf, 8);
+            }
+            secp256k1_sha256_finalize(&sha256, commit);
+        }
+        for (j = 0; j < n_commits; j++) {
+            secp256k1_bulletproof_update_commit(commit, &commitp[i][j], &value_gen[i]);
+        }
+        if (extra_commit != NULL && extra_commit[i] != NULL) {
+            secp256k1_sha256_initialize(&sha256);
+            secp256k1_sha256_write(&sha256, commit, 32);
+            secp256k1_sha256_write(&sha256, extra_commit[i], extra_commit_len[i]);
+            secp256k1_sha256_finalize(&sha256, commit);
+        }
+
+        /* Compute y, z, x */
+        if (!secp256k1_bulletproof_deserialize_point(&age, &proof[i][64], 0, 4) ||
+            !secp256k1_bulletproof_deserialize_point(&sge, &proof[i][64], 1, 4)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return -1;
+        }
+
+        secp256k1_bulletproof_update_commit(commit, &age, &sge);
+        secp256k1_scalar_set_b32(&ecmult_data[i].y, commit, &overflow);
+        if (overflow || secp256k1_scalar_is_zero(&ecmult_data[i].y)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return -1;
+        }
+        secp256k1_bulletproof_update_commit(commit, &age, &sge);
+        secp256k1_scalar_set_b32(&ecmult_data[i].z, commit, &overflow);
+        if (overflow || secp256k1_scalar_is_zero(&ecmult_data[i].z)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return -1;
+        }
+
+        if (!secp256k1_bulletproof_deserialize_point(&ecmult_data[i].t1, &proof[i][64], 2, 4) ||
+            !secp256k1_bulletproof_deserialize_point(&ecmult_data[i].t2, &proof[i][64], 3, 4)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return -1;
+        }
+
+        secp256k1_bulletproof_update_commit(commit, &ecmult_data[i].t1, &ecmult_data[i].t2);
+        secp256k1_scalar_set_b32(&ecmult_data[i].x, commit, &overflow);
+        if (overflow || secp256k1_scalar_is_zero(&ecmult_data[i].x)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return -1;
+        }
+
+        /* compute exponent offsets */
+        secp256k1_scalar_inverse_var(&ecmult_data[i].yinv, &ecmult_data[i].y);  /* TODO somehow batch this w the inner-product argument inverse */
+        ecmult_data[i].yinvn = ecmult_data[i].yinv;
+        for (j = 0; j < secp256k1_floor_lg(nbits); j++) {
+            secp256k1_scalar_sqr(&ecmult_data[i].yinvn, &ecmult_data[i].yinvn);
+        }
+        secp256k1_scalar_sqr(&ecmult_data[i].zsq, &ecmult_data[i].z);
+        secp256k1_scalar_negate(&ecmult_data[i].negz, &ecmult_data[i].z);
+
+        /* Update commit with remaining data for the inner product proof */
+        secp256k1_sha256_initialize(&sha256);
+        secp256k1_sha256_write(&sha256, commit, 32);
+        secp256k1_sha256_write(&sha256, &proof[i][0], 64);
+        secp256k1_sha256_finalize(&sha256, commit);
+        memcpy(commit_out, commit, 32);
+
+        secp256k1_sha256_initialize(&sha256);
+        secp256k1_sha256_write(&sha256, commit, 32);
+        secp256k1_sha256_finalize(&sha256, randomizer61);
+        secp256k1_scalar_set_b32(&ecmult_data[i].randomizer61, randomizer61, &overflow);
+        if (overflow || secp256k1_scalar_is_zero(&ecmult_data[i].randomizer61)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return 0;
+        }
+
+        /* Deserialize everything else */
+        secp256k1_scalar_set_b32(&taux, &proof[i][0], &overflow);
+        if (overflow || secp256k1_scalar_is_zero(&taux)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return 0;
+        }
+        secp256k1_scalar_set_b32(&mu, &proof[i][32], &overflow);
+        if (overflow || secp256k1_scalar_is_zero(&mu)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return 0;
+        }
+        /* A little sketchy, we read t (l(x) . r(x)) off the front of the inner product proof,
+         * which we otherwise treat as a black box */
+        secp256k1_scalar_set_b32(&ecmult_data[i].t, &proof[i][64 + 128 + 1], &overflow);
+        if (overflow || secp256k1_scalar_is_zero(&ecmult_data[i].t)) {
+            secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+            return 0;
+        }
+
+        /* Verify inner product proof */
+        ecmult_data[i].a = age;
+        ecmult_data[i].s = sge;
+        ecmult_data[i].n = nbits * n_commits;
+        ecmult_data[i].count = 0;
+        ecmult_data[i].asset = &value_gen[i];
+        ecmult_data[i].min_value = min_value == NULL ? NULL : min_value[i];
+        ecmult_data[i].commit = commitp[i];
+        ecmult_data[i].n_commits = n_commits;
+        secp256k1_scalar_mul(&taux, &taux, &ecmult_data[i].randomizer61);
+        secp256k1_scalar_add(&mu, &mu, &taux);
+
+        innp_ctx[i].proof = &proof[i][64 + 128 + 1];
+        innp_ctx[i].p_offs = mu;
+        memcpy(innp_ctx[i].commit, commit, 32);
+        innp_ctx[i].yinv = ecmult_data[i].yinv;
+        innp_ctx[i].rangeproof_cb = secp256k1_bulletproof_rangeproof_vfy_callback;
+        innp_ctx[i].rangeproof_cb_data = (void *) &ecmult_data[i];
+        innp_ctx[i].n_extra_rangeproof_points = 5 + n_commits;
+    }
+
+    ret = secp256k1_bulletproof_inner_product_verify_impl(scratch, gens, nbits * n_commits, innp_ctx, n_proofs, plen - (64 + 128 + 1), same_generators);
+    secp256k1_scratch_apply_checkpoint(&bp_error_callback, scratch, scratch_checkpoint);
+
+    return ret;
+}
+
 typedef struct {
     const unsigned char *nonce;
     secp256k1_scalar y;

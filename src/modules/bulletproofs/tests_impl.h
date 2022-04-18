@@ -467,12 +467,22 @@ void test_bulletproof_inner_product(size_t n, const secp256k1_bulletproof_genera
     secp256k1_scratch_destroy(&ctx->error_callback, scratch);
 }
 
+void print32(const char *pre, uint8_t *data)
+{
+    size_t k;
+    printf("%s", pre);
+    for (k = 0; k < 32; ++k) printf("%02x", data[k] & 0xFF);
+    printf("\n");
+}
+
 void test_bulletproof_rangeproof(size_t nbits, size_t expected_size, const secp256k1_bulletproof_generators *gens) {
-    secp256k1_scalar blind;
+    secp256k1_scalar blind, test_blind;
     secp256k1_scalar blind_recovered;
     unsigned char proof[1024];
     unsigned char proof2[1024];
     unsigned char proof3[1024];
+    unsigned char commit_expect[32];
+    unsigned char commit[32];
     const unsigned char *proof_ptr[3];
     size_t plen = sizeof(proof);
     uint64_t v = 123456;
@@ -484,6 +494,8 @@ void test_bulletproof_rangeproof(size_t nbits, size_t expected_size, const secp2
     const secp256k1_ge *commitp_ptr[3];
     secp256k1_ge value_gen[3];
     unsigned char nonce[32] = "my kingdom for some randomness!!";
+    size_t i;
+    int pass, tests_failed = 0, early_fails = 0;
 
     secp256k1_scratch *scratch = secp256k1_scratch_space_create(ctx, 10000000);
 
@@ -510,6 +522,85 @@ void test_bulletproof_rangeproof(size_t nbits, size_t expected_size, const secp2
 
     CHECK(secp256k1_bulletproof_rangeproof_prove_impl(scratch, proof, &plen, nbits, &v, NULL, &blind, &commitp, 1, &value_gen[0], gens, nonce, NULL, 0) == 1);
     CHECK(plen == expected_size);
+
+    CHECK(secp256k1_bulletproof_rangeproof_verify_impl_TEST(scratch, proof_ptr, 1, plen, nbits, NULL, commitp_ptr, 1, value_gen, gens, NULL, 0, commit_expect) == 1);
+
+    print32("Original commit: ", commit_expect);
+
+    for (i = 0; i < plen; ++i) {
+        int hash_diff;
+        proof[i] += 1;
+        pass = secp256k1_bulletproof_rangeproof_verify_impl_TEST(scratch, proof_ptr, 1, plen, nbits, NULL, commitp_ptr, 1, value_gen, gens, NULL, 0, commit);
+        printf("byte %d, pass: %d\n", i, pass);
+        print32("commit: ", commit);
+        proof[i] -= 1;
+        CHECK(pass <= 0);
+
+        if (pass < 0) {
+            /* bulletproof_rangeproof_verify failed before hash finalised */
+            early_fails++;
+            continue;
+        }
+        hash_diff = memcmp(commit, commit_expect, 32);
+
+        /* proof after byte 64+128+1 depends on commit hash */
+        /* modifying bytes after 64+128+1 should not change the hash, the proof should still fail */
+        if (i < 64+128+1) {
+            if (hash_diff == 0) {
+                printf("commitment hash matches!\n");
+                tests_failed++;
+            }
+        } else {
+            if (hash_diff != 0) {
+                printf("commitment doesn't match!\n");
+                tests_failed++;
+            }
+        }
+        /*CHECK(memcmp(commit, commit_expect, 32) != 0);*/
+    }
+
+    printf("Modifying nbits should fail\n");
+    nbits -= 1;
+    pass = secp256k1_bulletproof_rangeproof_verify_impl_TEST(scratch, proof_ptr, 1, plen, nbits, NULL, commitp_ptr, 1, value_gen, gens, NULL, 0, commit);
+    printf("pass: %d\n", pass);
+    print32("commit: ", commit);
+    proof[i] -= 1;
+    CHECK(pass <= 0);
+    /*CHECK(memcmp(commit, commit_expect, 32) != 0);*/
+    if (pass >= 0 && memcmp(commit, commit_expect, 32) == 0) {
+        printf("commitment hash matches!\n");
+        tests_failed += 1;
+    }
+    nbits += 1;
+
+    printf("Modifying the value commitment should fail\n");
+    secp256k1_scalar_set_int(&test_blind, 112233);
+    secp256k1_pedersen_ecmult(&commitj, &test_blind, v, &value_gen[0], &gens->blinding_gen[0]);
+    secp256k1_ge_set_gej(&commitp, &commitj);
+
+    pass = secp256k1_bulletproof_rangeproof_verify_impl_TEST(scratch, proof_ptr, 1, plen, nbits, NULL, commitp_ptr, 1, value_gen, gens, NULL, 0, commit);
+    printf("pass: %d\n", pass);
+    print32("commit: ", commit);
+    proof[i] -= 1;
+    CHECK(pass <= 0);
+    /*CHECK(memcmp(commit, commit_expect, 32) != 0);*/
+    if (pass >= 0 && memcmp(commit, commit_expect, 32) == 0) {
+        printf("commitment hash matches!\n");
+        tests_failed += 1;
+    }
+    secp256k1_pedersen_ecmult(&commitj, &blind, v, &value_gen[0], &gens->blinding_gen[0]);
+    secp256k1_ge_set_gej(&commitp, &commitj);
+
+    /* generators are constant */
+
+    printf("early_fails: %d\n", early_fails);
+    printf("tests_failed: %d\n", tests_failed);
+    CHECK(tests_failed == 0);
+
+    secp256k1_scratch_destroy(&ctx->error_callback, scratch);
+
+    return;
+
     nonce[0] ^= 1;
     CHECK(secp256k1_bulletproof_rangeproof_prove_impl(scratch, proof2, &plen, nbits, &v, NULL, &blind, &commitp, 1, &value_gen[1], gens, nonce, NULL, 0) == 1);
     CHECK(plen == expected_size);
@@ -517,6 +608,7 @@ void test_bulletproof_rangeproof(size_t nbits, size_t expected_size, const secp2
     CHECK(secp256k1_bulletproof_rangeproof_prove_impl(scratch, proof3, &plen, nbits, &v, NULL, &blind, &commitp2, 1, &value_gen[2], gens, nonce, NULL, 0) == 1);
     CHECK(plen == expected_size);
     nonce[0] ^= 3;
+
     /* Verify once */
     CHECK(secp256k1_bulletproof_rangeproof_verify_impl(scratch, proof_ptr, 1, plen, nbits, NULL, commitp_ptr, 1, value_gen, gens, NULL, 0) == 1);
     /* Verify twice at once to test batch validation */
@@ -582,6 +674,11 @@ void run_bulletproofs_tests(void) {
 
     /* Make a ton of generators */
     secp256k1_bulletproof_generators *gens = secp256k1_bulletproof_generators_create(ctx, &secp256k1_generator_const_h, 32768);
+
+    test_bulletproof_rangeproof(64, 675, gens);
+    secp256k1_bulletproof_generators_destroy(ctx, gens);
+    return;
+
     test_bulletproof_api();
 
     /* sanity checks */
