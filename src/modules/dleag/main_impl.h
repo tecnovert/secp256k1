@@ -1001,5 +1001,27 @@ int secp256k1_dleag_verify_ed25519_point(const secp256k1_context *ctx, const uns
     return ed25519_decode_check_point(&P, p);
 }
 
+int secp256k1_ed25519_dleag_prove(
+    const secp256k1_context *ctx,
+    unsigned char *proof_out,
+    size_t *proof_len,
+    const unsigned char *key,
+    size_t n_bits,
+    const unsigned char *nonce) {
+    return secp256k1_dleag_prove(ctx, proof_out, proof_len, key, n_bits, nonce,
+                                 &secp256k1_generator_const_g, &secp256k1_generator_const_h,
+                                 ed25519_gen, ed25519_gen2);
+}
+
+int secp256k1_ed25519_dleag_verify(
+    const secp256k1_context *ctx,
+    const unsigned char *proof,
+    size_t proof_len) {
+    return secp256k1_dleag_verify(ctx, proof, proof_len,
+                                  &secp256k1_generator_const_g, &secp256k1_generator_const_h,
+                                  ed25519_gen, ed25519_gen2);
+}
+
+
 
 #endif
