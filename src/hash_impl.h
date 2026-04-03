@@ -28,7 +28,7 @@
     (h) = t1 + t2; \
 } while(0)
 
-static void secp256k1_sha256_initialize(secp256k1_sha256 *hash) {
+void secp256k1_sha256_initialize(secp256k1_sha256 *hash) {
     hash->s[0] = 0x6a09e667ul;
     hash->s[1] = 0xbb67ae85ul;
     hash->s[2] = 0x3c6ef372ul;
@@ -40,7 +40,7 @@ static void secp256k1_sha256_initialize(secp256k1_sha256 *hash) {
     hash->bytes = 0;
 }
 
-static void secp256k1_sha256_initialize_midstate(secp256k1_sha256 *hash, uint64_t bytes, const uint32_t state[8]) {
+void secp256k1_sha256_initialize_midstate(secp256k1_sha256 *hash, uint64_t bytes, const uint32_t state[8]) {
     VERIFY_CHECK((bytes & 0x3F) == 0);
     VERIFY_CHECK(state != NULL);
     memcpy(hash->s, state, sizeof(hash->s));
@@ -137,12 +137,12 @@ static void secp256k1_sha256_transform(uint32_t *state, const unsigned char *blo
     }
 }
 
-static void secp256k1_hash_ctx_init(secp256k1_hash_ctx *hash_ctx) {
+void secp256k1_hash_ctx_init(secp256k1_hash_ctx *hash_ctx) {
     VERIFY_CHECK(hash_ctx != NULL);
     hash_ctx->fn_sha256_compression = secp256k1_sha256_transform;
 }
 
-static void secp256k1_sha256_write(const secp256k1_hash_ctx *hash_ctx, secp256k1_sha256 *hash, const unsigned char *data, size_t len) {
+void secp256k1_sha256_write(const secp256k1_hash_ctx *hash_ctx, secp256k1_sha256 *hash, const unsigned char *data, size_t len) {
     size_t chunk_len;
     size_t bufsize = hash->bytes & 0x3F;
     hash->bytes += len;
@@ -175,7 +175,7 @@ static void secp256k1_sha256_write(const secp256k1_hash_ctx *hash_ctx, secp256k1
     }
 }
 
-static void secp256k1_sha256_finalize(const secp256k1_hash_ctx *hash_ctx, secp256k1_sha256 *hash, unsigned char *out32) {
+void secp256k1_sha256_finalize(const secp256k1_hash_ctx *hash_ctx, secp256k1_sha256 *hash, unsigned char *out32) {
     static const unsigned char pad[64] = {0x80};
     unsigned char sizedesc[8];
     int i;
@@ -204,11 +204,11 @@ static void secp256k1_sha256_initialize_tagged(const secp256k1_hash_ctx *hash_ct
     secp256k1_sha256_write(hash_ctx, hash, buf, 32);
 }
 
-static void secp256k1_sha256_clear(secp256k1_sha256 *hash) {
+void secp256k1_sha256_clear(secp256k1_sha256 *hash) {
     secp256k1_memclear_explicit(hash, sizeof(*hash));
 }
 
-static void secp256k1_hmac_sha256_initialize(const secp256k1_hash_ctx *hash_ctx, secp256k1_hmac_sha256 *hash, const unsigned char *key, size_t keylen) {
+void secp256k1_hmac_sha256_initialize(const secp256k1_hash_ctx *hash_ctx, secp256k1_hmac_sha256 *hash, const unsigned char *key, size_t keylen) {
     size_t n;
     unsigned char rkey[64];
     if (keylen <= sizeof(rkey)) {
@@ -236,11 +236,11 @@ static void secp256k1_hmac_sha256_initialize(const secp256k1_hash_ctx *hash_ctx,
     secp256k1_memclear_explicit(rkey, sizeof(rkey));
 }
 
-static void secp256k1_hmac_sha256_write(const secp256k1_hash_ctx *hash_ctx, secp256k1_hmac_sha256 *hash, const unsigned char *data, size_t size) {
+void secp256k1_hmac_sha256_write(const secp256k1_hash_ctx *hash_ctx, secp256k1_hmac_sha256 *hash, const unsigned char *data, size_t size) {
     secp256k1_sha256_write(hash_ctx, &hash->inner, data, size);
 }
 
-static void secp256k1_hmac_sha256_finalize(const secp256k1_hash_ctx *hash_ctx, secp256k1_hmac_sha256 *hash, unsigned char *out32) {
+void secp256k1_hmac_sha256_finalize(const secp256k1_hash_ctx *hash_ctx, secp256k1_hmac_sha256 *hash, unsigned char *out32) {
     unsigned char temp[32];
     secp256k1_sha256_finalize(hash_ctx, &hash->inner, temp);
     secp256k1_sha256_write(hash_ctx, &hash->outer, temp, 32);
@@ -248,7 +248,7 @@ static void secp256k1_hmac_sha256_finalize(const secp256k1_hash_ctx *hash_ctx, s
     secp256k1_sha256_finalize(hash_ctx, &hash->outer, out32);
 }
 
-static void secp256k1_hmac_sha256_clear(secp256k1_hmac_sha256 *hash) {
+void secp256k1_hmac_sha256_clear(secp256k1_hmac_sha256 *hash) {
     secp256k1_memclear_explicit(hash, sizeof(*hash));
 }
 
@@ -320,6 +320,34 @@ static void secp256k1_rfc6979_hmac_sha256_finalize(secp256k1_rfc6979_hmac_sha256
 static void secp256k1_rfc6979_hmac_sha256_clear(secp256k1_rfc6979_hmac_sha256 *rng) {
     secp256k1_memclear_explicit(rng, sizeof(*rng));
 }
+
+secp256k1_hash_ctx default_context = { secp256k1_sha256_transform };
+
+void secp256k1_sha256_write_(secp256k1_sha256 *hash, const unsigned char *data, size_t size)
+{
+    secp256k1_sha256_write(&default_context, hash, data, size);
+}
+
+void secp256k1_sha256_finalize_(secp256k1_sha256 *hash, unsigned char *out32)
+{
+    secp256k1_sha256_finalize(&default_context, hash, out32);
+}
+
+void secp256k1_hmac_sha256_initialize_(secp256k1_hmac_sha256 *hash, const unsigned char *key, size_t size)
+{
+    secp256k1_hmac_sha256_initialize(&default_context, hash, key, size);
+}
+
+void secp256k1_hmac_sha256_write_(secp256k1_hmac_sha256 *hash, const unsigned char *data, size_t size)
+{
+    secp256k1_hmac_sha256_write(&default_context, hash, data, size);
+}
+
+void secp256k1_hmac_sha256_finalize_(secp256k1_hmac_sha256 *hash, unsigned char *out32)
+{
+    secp256k1_hmac_sha256_finalize(&default_context, hash, out32);
+}
+
 
 #undef Round
 #undef sigma1
