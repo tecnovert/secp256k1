@@ -11,7 +11,20 @@
 
 typedef uint8_t ed25519_scalar_t[32];
 typedef uint8_t ed25519_point_t[32];
-static const char *dleag_sig_message = "dleag message";
+static const char *dleag_tag = "dleag message";
+
+/* Without msg32 the tag's plain hash, which proofs made before msg32 sign */
+static void dleag_sig_hash(const secp256k1_hash_ctx *hash_ctx, unsigned char *out32, const unsigned char *msg32) {
+    secp256k1_sha256 sha;
+    if (msg32 == NULL) {
+        secp256k1_sha256_initialize(&sha);
+        secp256k1_sha256_write(hash_ctx, &sha, (const unsigned char*) dleag_tag, strlen(dleag_tag));
+    } else {
+        secp256k1_sha256_initialize_tagged(hash_ctx, &sha, (const unsigned char*) dleag_tag, strlen(dleag_tag));
+        secp256k1_sha256_write(hash_ctx, &sha, msg32, 32);
+    }
+    secp256k1_sha256_finalize(hash_ctx, &sha, out32);
+}
 
 
 static int secp256k1_ecdsa_sig_sign_gen(secp256k1_scalar *sigr, secp256k1_scalar *sigs, const secp256k1_scalar *seckey, const secp256k1_scalar *message, const secp256k1_scalar *nonce, int *recid, const secp256k1_gej *genj) {
@@ -22,6 +35,8 @@ static int secp256k1_ecdsa_sig_sign_gen(secp256k1_scalar *sigr, secp256k1_scalar
 
     int overflow = 0;
     int high;
+    int r_valid;
+    int s_valid;
 
     secp256k1_scalar_clear(&n);
     secp256k1_ecmult(&rp, genj, nonce, &n);
@@ -51,16 +66,25 @@ static int secp256k1_ecdsa_sig_sign_gen(secp256k1_scalar *sigr, secp256k1_scalar
     }
     /* P.x = order is on the curve, so technically sig->r could end up being zero, which would be an invalid signature.
      * This is cryptographically unreachable as hitting it requires finding the discrete log of P.x = N.
+     * Bitwise on purpose below: both sides must be evaluated.
      */
-    return !secp256k1_scalar_is_zero(sigr) & !secp256k1_scalar_is_zero(sigs);
+    r_valid = !secp256k1_scalar_is_zero(sigr);
+    s_valid = !secp256k1_scalar_is_zero(sigs);
+    return r_valid & s_valid;
 }
 
-static int secp256k1_ecdsa_sign_inner_gen(const secp256k1_context* ctx, secp256k1_scalar* r, secp256k1_scalar* s, int* recid, const unsigned char *msg32, const unsigned char *seckey, secp256k1_nonce_function noncefp, const void* noncedata, const secp256k1_gej *genj) {
+static int secp256k1_ecdsa_sign_inner_gen(const secp256k1_context* ctx, secp256k1_scalar* r, secp256k1_scalar* s, int* recid, const unsigned char *msg32, const unsigned char *seckey, secp256k1_nonce_function noncefp, const void* noncedata, const secp256k1_gej *genj, const unsigned char *gen33) {
     secp256k1_scalar sec, non, msg;
     int ret = 0;
     int is_sec_valid;
     unsigned char nonce32[32];
+    unsigned char nonce_msg[32];
+    secp256k1_sha256 h;
+    const secp256k1_hash_ctx *hash_ctx = secp256k1_get_hash_context(ctx);
     unsigned int count = 0;
+    /* Tagged so a signature over a custom generator can never share a nonce
+       with a plain-ECDSA signature for the same (key, message). */
+    const char *algo16 = "DLEAGECDSA/nonce";
     /* Default initialization here is important so we won't pass uninit values to the cmov in the end */
     *r = secp256k1_scalar_zero;
     *s = secp256k1_scalar_zero;
@@ -75,9 +99,15 @@ static int secp256k1_ecdsa_sign_inner_gen(const secp256k1_context* ctx, secp256k
     is_sec_valid = secp256k1_scalar_set_b32_seckey(&sec, seckey);
     secp256k1_scalar_cmov(&sec, &secp256k1_scalar_one, !is_sec_valid);
     secp256k1_scalar_set_b32(&msg, msg32, NULL);
+    /* Only the nonce derivation binds the generator; the signed message stays
+       msg32. noncedata is left free for the caller. */
+    secp256k1_sha256_initialize(&h);
+    secp256k1_sha256_write(hash_ctx, &h, msg32, 32);
+    secp256k1_sha256_write(hash_ctx, &h, gen33, 33);
+    secp256k1_sha256_finalize(hash_ctx, &h, nonce_msg);
     while (1) {
         int is_nonce_valid;
-        ret = !!noncefp(nonce32, msg32, seckey, NULL, (void*)noncedata, count);
+        ret = !!noncefp(nonce32, nonce_msg, seckey, (unsigned char*)algo16, (void*)noncedata, count);
         if (!ret) {
             break;
         }
@@ -115,6 +145,7 @@ int secp256k1_ecdsa_sign_recoverable_gen(const secp256k1_context* ctx, secp256k1
     secp256k1_scalar r, s;
     secp256k1_ge ge;
     secp256k1_gej genj;
+    unsigned char gen33[33];
     int ret, recid;
     VERIFY_CHECK(ctx != NULL);
     ARG_CHECK(msg32 != NULL);
@@ -122,16 +153,20 @@ int secp256k1_ecdsa_sign_recoverable_gen(const secp256k1_context* ctx, secp256k1
     ARG_CHECK(seckey != NULL);
     ARG_CHECK(gen != NULL);
 
+    if (!secp256k1_generator_serialize(ctx, gen33, gen)) {
+        return 0;
+    }
     secp256k1_generator_load(&ge, gen);
     secp256k1_gej_set_ge(&genj, &ge);
 
-    ret = secp256k1_ecdsa_sign_inner_gen(ctx, &r, &s, &recid, msg32, seckey, noncefp, noncedata, &genj);
+    ret = secp256k1_ecdsa_sign_inner_gen(ctx, &r, &s, &recid, msg32, seckey, noncefp, noncedata, &genj, gen33);
     secp256k1_ecdsa_recoverable_signature_save(signature, &r, &s, recid);
     return ret;
 }
 
 static int secp256k1_ecdsa_sig_verify_gen(const secp256k1_scalar *sigr, const secp256k1_scalar *sigs, const secp256k1_ge *pubkey, const secp256k1_scalar *message, const secp256k1_gej *genj) {
     unsigned char c[32];
+    int range;
     secp256k1_scalar sn, u1, u2;
     secp256k1_fe xr;
     secp256k1_gej pubkeyj;
@@ -151,9 +186,18 @@ static int secp256k1_ecdsa_sig_verify_gen(const secp256k1_scalar *sigr, const se
     secp256k1_ecmult(&qr, genj, &u1, &secp256k1_scalar_zero);
     secp256k1_ge_set_gej(&ge, &qr);
     secp256k1_gej_add_ge(&pr, &pr, &ge);
+    if (secp256k1_gej_is_infinity(&pr)) {
+        return 0;
+    }
 
     secp256k1_scalar_get_b32(c, sigr);
-    secp256k1_fe_set_b32_mod(&xr, c);
+    range = secp256k1_fe_set_b32_limit(&xr, c);
+#ifdef VERIFY
+    /* We know that c is in range; it comes from a scalar. */
+    VERIFY_CHECK(range);
+#else
+    (void)range;
+#endif
 
     /** We now have the recomputed R point in pr, and its claimed x coordinate (modulo n)
      *  in xr. Naively, we would extract the x coordinate from pr (requiring a inversion modulo p),
@@ -235,6 +279,10 @@ SECP256K1_API int ed25519_sign_gen(
     crypto_hash_sha512(az, sc, 32);
     crypto_hash_sha512_init(&hs);
     crypto_hash_sha512_update(&hs, az + 32, 32);
+    /* Bind the generator: without it, two signatures over the same (key,
+       message) under different generators share a nonce and s1 - s2 =
+       (h1 - h2) * sc recovers the key. */
+    crypto_hash_sha512_update(&hs, gen, 32);
     crypto_hash_sha512_update(&hs, msg, mlen);
     crypto_hash_sha512_final(&hs, nonce);
 
@@ -435,7 +483,8 @@ int secp256k1_dleag_prove(
     const secp256k1_generator *gen_s_a,
     const secp256k1_generator *gen_s_b,
     const unsigned char *gen_e_a,
-    const unsigned char *gen_e_b) {
+    const unsigned char *gen_e_b,
+    const unsigned char *msg32) {
     size_t i, j;
     secp256k1_rfc6979_hmac_sha256 rng;
     unsigned char rngseed[32 + 33 + 32];
@@ -513,9 +562,7 @@ int secp256k1_dleag_prove(
     {
     secp256k1_ecdsa_recoverable_signature sig;
     int rec = -1;
-    secp256k1_sha256_initialize(&hash_state);
-    secp256k1_sha256_write(hash_ctx, &hash_state, (const unsigned char*) dleag_sig_message, strlen(dleag_sig_message));
-    secp256k1_sha256_finalize(hash_ctx, &hash_state, preimage_hash);
+    dleag_sig_hash(hash_ctx, preimage_hash, msg32);
     if (!secp256k1_ecdsa_sign_recoverable_gen(ctx, &sig, preimage_hash, key, NULL, NULL, gen_s_a) ||
         !secp256k1_ecdsa_recoverable_signature_serialize_compact(ctx, proof_out + 65, &rec, &sig)) {
         return 0;
@@ -771,7 +818,8 @@ int secp256k1_dleag_verify(
     const secp256k1_generator *gen_s_a,
     const secp256k1_generator *gen_s_b,
     const unsigned char *gen_e_a,
-    const unsigned char *gen_e_b) {
+    const unsigned char *gen_e_b,
+    const unsigned char *msg32) {
     size_t i, j;
     int overflow;
     secp256k1_gej gej_gen_s_a, gej_gen_s_b;
@@ -818,9 +866,7 @@ int secp256k1_dleag_verify(
     {
     secp256k1_pubkey spk;
     secp256k1_ecdsa_signature sig;
-    secp256k1_sha256_initialize(&hash_state);
-    secp256k1_sha256_write(hash_ctx, &hash_state, (const unsigned char*) dleag_sig_message, strlen(dleag_sig_message));
-    secp256k1_sha256_finalize(hash_ctx, &hash_state, preimage_hash);
+    dleag_sig_hash(hash_ctx, preimage_hash, msg32);
     if (!secp256k1_ec_pubkey_parse(ctx, &spk, proof, 33) ||
         !secp256k1_ecdsa_signature_parse_compact(ctx, &sig, proof + 65) ||
         !secp256k1_ecdsa_verify_gen(ctx, &sig, preimage_hash, &spk, gen_s_a)) {
@@ -879,8 +925,8 @@ int secp256k1_dleag_verify(
         ge25519_p1p1_to_p3(&sumB, &r_p1p1);
     }
 
-    secp256k1_gej_serialize(ctx, tmp_bytes, &sumG);
-    if (0 != sodium_memcmp(proof, tmp_bytes, 33)) {
+    if (!secp256k1_gej_serialize(ctx, tmp_bytes, &sumG) ||
+        0 != sodium_memcmp(proof, tmp_bytes, 33)) {
         return 0;
     }
 
@@ -1010,19 +1056,21 @@ int secp256k1_ed25519_dleag_prove(
     size_t *proof_len,
     const unsigned char *key,
     size_t n_bits,
-    const unsigned char *nonce) {
+    const unsigned char *nonce,
+    const unsigned char *msg32) {
     return secp256k1_dleag_prove(ctx, proof_out, proof_len, key, n_bits, nonce,
                                  &secp256k1_generator_const_g, &secp256k1_generator_const_h,
-                                 ed25519_gen, ed25519_gen2);
+                                 ed25519_gen, ed25519_gen2, msg32);
 }
 
 int secp256k1_ed25519_dleag_verify(
     const secp256k1_context *ctx,
     const unsigned char *proof,
-    size_t proof_len) {
+    size_t proof_len,
+    const unsigned char *msg32) {
     return secp256k1_dleag_verify(ctx, proof, proof_len,
                                   &secp256k1_generator_const_g, &secp256k1_generator_const_h,
-                                  ed25519_gen, ed25519_gen2);
+                                  ed25519_gen, ed25519_gen2, msg32);
 }
 
 #endif
