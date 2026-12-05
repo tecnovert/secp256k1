@@ -214,7 +214,8 @@ public:
             &secp256k1_generator_const_g,
             &secp256k1_generator_const_h,
             ed25519_gen,
-            ed25519_gen2);
+            ed25519_gen2,
+            NULL);
     }
 
     int dleag_prove_le(uintptr_t result_hack, const uintptr_t key_hack, const uintptr_t nonce_hack, int num_bits) const
@@ -239,7 +240,8 @@ public:
             &secp256k1_generator_const_g,
             &secp256k1_generator_const_h,
             ed25519_gen,
-            ed25519_gen2);
+            ed25519_gen2,
+            NULL);
         sodium_memzero(key_be, 32);
         return rv;
     }
@@ -253,7 +255,8 @@ public:
             &secp256k1_generator_const_g,
             &secp256k1_generator_const_h,
             ed25519_gen,
-            ed25519_gen2);
+            ed25519_gen2,
+            NULL);
     }
 
     int ecdsaotves_enc_sign(uintptr_t ct_out_h, const uintptr_t skS_h, const uintptr_t pkE_h, const uintptr_t msg32_h) const
